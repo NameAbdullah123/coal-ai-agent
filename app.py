@@ -20,7 +20,7 @@ if not api_key:
 
 os.environ["GOOGLE_API_KEY"] = api_key
 
-PDF_PATH = "coal_textbook.pdf"  # GitHub par upload ki gayi file ka exact naam
+PDF_PATH = "coal_textbook.pdf"
 
 
 @st.cache_resource(show_spinner=False)
@@ -58,15 +58,27 @@ def build_vector_store(pdf_path: str):
         google_api_key=api_key,
     )
 
-    batch_size = 50
+    batch_size = 20
     vector_store = None
 
     for i in range(0, total_chunks, batch_size):
         batch = chunks[i : i + batch_size]
-        if vector_store is None:
-            vector_store = FAISS.from_documents(batch, embeddings)
-        else:
-            vector_store.add_documents(batch)
+
+        # Auto-retry agar rate limit (429) aa jaye
+        for attempt in range(5):
+            try:
+                if vector_store is None:
+                    vector_store = FAISS.from_documents(batch, embeddings)
+                else:
+                    vector_store.add_documents(batch)
+                break
+            except Exception as e:
+                if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) or "quota" in str(e).lower():
+                    wait_time = 20 * (attempt + 1)
+                    status_text.text(f"Rate limit hit. Waiting {wait_time}s before retrying...")
+                    time.sleep(wait_time)
+                else:
+                    raise e
 
         done = min(i + batch_size, total_chunks)
         progress = done / total_chunks
@@ -74,7 +86,7 @@ def build_vector_store(pdf_path: str):
         status_text.text(
             f"Processing chunks: {done} / {total_chunks} ({int(progress * 100)}%)"
         )
-        time.sleep(0.5)
+        time.sleep(2.5)
 
     status_text.empty()
     progress_bar.empty()
