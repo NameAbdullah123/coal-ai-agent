@@ -47,8 +47,8 @@ def build_vector_store(pdf_path: str):
 
     status_text.text("Splitting text into chunks...")
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000,
-        chunk_overlap=200,
+        chunk_size=3000,
+        chunk_overlap=300,
     )
     chunks = splitter.split_documents(docs)
     total_chunks = len(chunks)
@@ -58,7 +58,7 @@ def build_vector_store(pdf_path: str):
         google_api_key=api_key,
     )
 
-    batch_size = 20
+    batch_size = 10
     vector_store = None
 
     for i in range(0, total_chunks, batch_size):
@@ -86,7 +86,7 @@ def build_vector_store(pdf_path: str):
         status_text.text(
             f"Processing chunks: {done} / {total_chunks} ({int(progress * 100)}%)"
         )
-        time.sleep(2.5)
+        time.sleep(3)
 
     status_text.empty()
     progress_bar.empty()
