@@ -1,6 +1,5 @@
 import os
 import time
-import tempfile
 import streamlit as st
 from pypdf import PdfReader
 from langchain_core.documents import Document
@@ -11,11 +10,9 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.runnables import RunnablePassthrough
 from langchain_core.output_parsers import StrOutputParser
 
-# Page setup
 st.set_page_config(page_title="COAL Textbook AI Agent", page_icon="📚")
 st.title("COAL Textbook AI Agent")
 
-# Check API key in Streamlit Secrets
 api_key = st.secrets.get("GOOGLE_API_KEY")
 if not api_key:
     st.error("GOOGLE_API_KEY is missing in Streamlit Secrets.")
@@ -23,86 +20,70 @@ if not api_key:
 
 os.environ["GOOGLE_API_KEY"] = api_key
 
+PDF_PATH = "coal_textbook.pdf"  # GitHub par upload ki gayi file ka exact naam
+
 
 @st.cache_resource(show_spinner=False)
-def build_vector_store(file_bytes: bytes):
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-        tmp_file.write(file_bytes)
-        tmp_path = tmp_file.name
+def build_vector_store(pdf_path: str):
+    if not os.path.exists(pdf_path):
+        st.error(f"PDF file '{pdf_path}' not found in the repository.")
+        st.stop()
 
-    try:
-        status_text = st.empty()
-        progress_bar = st.progress(0)
+    status_text = st.empty()
+    progress_bar = st.progress(0)
 
-        # Read PDF page-by-page with live progress
-        status_text.text("Opening PDF...")
-        reader = PdfReader(tmp_path)
-        total_pages = len(reader.pages)
-        docs = []
+    status_text.text("Opening PDF...")
+    reader = PdfReader(pdf_path)
+    total_pages = len(reader.pages)
+    docs = []
 
-        for idx, page in enumerate(reader.pages):
-            text = page.extract_text() or ""
-            if text.strip():
-                docs.append(Document(page_content=text, metadata={"page": idx + 1}))
-            if (idx + 1) % 5 == 0 or (idx + 1) == total_pages:
-                progress_bar.progress((idx + 1) / total_pages)
-                status_text.text(f"Reading pages: {idx + 1} / {total_pages}")
+    for idx, page in enumerate(reader.pages):
+        text = page.extract_text() or ""
+        if text.strip():
+            docs.append(Document(page_content=text, metadata={"page": idx + 1}))
+        if (idx + 1) % 5 == 0 or (idx + 1) == total_pages:
+            progress_bar.progress((idx + 1) / total_pages)
+            status_text.text(f"Reading pages: {idx + 1} / {total_pages}")
 
-        # Split text into chunks
-        status_text.text("Splitting text into chunks...")
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=1000,
-            chunk_overlap=200,
+    status_text.text("Splitting text into chunks...")
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=1000,
+        chunk_overlap=200,
+    )
+    chunks = splitter.split_documents(docs)
+    total_chunks = len(chunks)
+
+    embeddings = GoogleGenerativeAIEmbeddings(
+        model="models/gemini-embedding-001",
+        google_api_key=api_key,
+    )
+
+    batch_size = 50
+    vector_store = None
+
+    for i in range(0, total_chunks, batch_size):
+        batch = chunks[i : i + batch_size]
+        if vector_store is None:
+            vector_store = FAISS.from_documents(batch, embeddings)
+        else:
+            vector_store.add_documents(batch)
+
+        done = min(i + batch_size, total_chunks)
+        progress = done / total_chunks
+        progress_bar.progress(progress)
+        status_text.text(
+            f"Processing chunks: {done} / {total_chunks} ({int(progress * 100)}%)"
         )
-        chunks = splitter.split_documents(docs)
-        total_chunks = len(chunks)
+        time.sleep(0.5)
 
-        # Updated embedding model to fix 404 NOT_FOUND error
-        embeddings = GoogleGenerativeAIEmbeddings(
-            model="models/gemini-embedding-001",
-            google_api_key=api_key,
-        )
-
-        # Process chunks in batches so it doesn't hit rate limits
-        batch_size = 50
-        vector_store = None
-
-        for i in range(0, total_chunks, batch_size):
-            batch = chunks[i : i + batch_size]
-            if vector_store is None:
-                vector_store = FAISS.from_documents(batch, embeddings)
-            else:
-                vector_store.add_documents(batch)
-
-            done = min(i + batch_size, total_chunks)
-            progress = done / total_chunks
-            progress_bar.progress(progress)
-            status_text.text(
-                f"Processing chunks: {done} / {total_chunks} ({int(progress * 100)}%)"
-            )
-            time.sleep(0.5)
-
-        status_text.empty()
-        progress_bar.empty()
-        return vector_store
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    status_text.empty()
+    progress_bar.empty()
+    return vector_store
 
 
-# Sidebar PDF upload
-with st.sidebar:
-    st.header("Upload COAL Textbook PDF")
-    uploaded_file = st.file_uploader("Choose a PDF file", type=["pdf"])
-
-if not uploaded_file:
-    st.info("Please upload the COAL textbook PDF from the sidebar.")
-    st.stop()
-
-vector_store = build_vector_store(uploaded_file.getvalue())
+vector_store = build_vector_store(PDF_PATH)
 retriever = vector_store.as_retriever(search_kwargs={"k": 4})
 
-# Gemini LLM (updated model)
 llm = ChatGoogleGenerativeAI(
     model="models/gemini-3.5-flash-lite",
     google_api_key=api_key,
@@ -133,7 +114,6 @@ rag_chain = (
     | StrOutputParser()
 )
 
-# Chat history
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -141,7 +121,6 @@ for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
 
-# Chat input
 if question := st.chat_input("Ask a question from your COAL textbook..."):
     st.session_state.messages.append({"role": "user", "content": question})
     with st.chat_message("user"):
