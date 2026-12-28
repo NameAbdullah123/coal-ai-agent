@@ -24,7 +24,11 @@ def build_vector_store(pdf_path):
             text += page_text + "\n"
     splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
     chunks = splitter.split_text(text)
-    embeddings = GoogleGenerativeAIEmbeddings(model="models/embedding-001")
+    embeddings = GoogleGenerativeAIEmbeddings(
+    model="models/text-embedding-004",
+    google_api_key=api_key
+)
+
     return FAISS.from_texts(chunks, embedding=embeddings)
 
 def answer_question(vector_store, question):
