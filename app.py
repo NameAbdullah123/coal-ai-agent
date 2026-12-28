@@ -2,7 +2,8 @@ import os
 import time
 import tempfile
 import streamlit as st
-from langchain_community.document_loaders import PyPDFLoader
+from pypdf import PdfReader
+from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import FAISS
 from langchain_google_genai import GoogleGenerativeAIEmbeddings, ChatGoogleGenerativeAI
@@ -33,10 +34,21 @@ def build_vector_store(file_bytes: bytes):
         status_text = st.empty()
         progress_bar = st.progress(0)
 
-        status_text.text("Reading PDF pages...")
-        loader = PyPDFLoader(tmp_path)
-        docs = loader.load()
+        # Read PDF page-by-page with live progress
+        status_text.text("Opening PDF...")
+        reader = PdfReader(tmp_path)
+        total_pages = len(reader.pages)
+        docs = []
 
+        for idx, page in enumerate(reader.pages):
+            text = page.extract_text() or ""
+            if text.strip():
+                docs.append(Document(page_content=text, metadata={"page": idx + 1}))
+            if (idx + 1) % 5 == 0 or (idx + 1) == total_pages:
+                progress_bar.progress((idx + 1) / total_pages)
+                status_text.text(f"Reading pages: {idx + 1} / {total_pages}")
+
+        # Split text into chunks
         status_text.text("Splitting text into chunks...")
         splitter = RecursiveCharacterTextSplitter(
             chunk_size=1000,
@@ -50,7 +62,7 @@ def build_vector_store(file_bytes: bytes):
             google_api_key=api_key,
         )
 
-        # Process chunks in batches so it doesn't get stuck
+        # Process chunks in batches so it doesn't hit rate limits
         batch_size = 50
         vector_store = None
 
@@ -64,8 +76,10 @@ def build_vector_store(file_bytes: bytes):
             done = min(i + batch_size, total_chunks)
             progress = done / total_chunks
             progress_bar.progress(progress)
-            status_text.text(f"Processing chunks: {done} / {total_chunks} ({int(progress * 100)}%)")
-            time.sleep(0.5)  # Brief pause to avoid rate limits
+            status_text.text(
+                f"Processing chunks: {done} / {total_chunks} ({int(progress * 100)}%)"
+            )
+            time.sleep(0.5)
 
         status_text.empty()
         progress_bar.empty()
