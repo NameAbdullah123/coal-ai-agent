@@ -1,4 +1,5 @@
 import os
+import time
 import tempfile
 import streamlit as st
 from langchain_community.document_loaders import PyPDFLoader
@@ -22,28 +23,52 @@ if not api_key:
 os.environ["GOOGLE_API_KEY"] = api_key
 
 
-@st.cache_resource(show_spinner="Processing PDF...")
+@st.cache_resource(show_spinner=False)
 def build_vector_store(file_bytes: bytes):
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
         tmp_file.write(file_bytes)
         tmp_path = tmp_file.name
 
     try:
+        status_text = st.empty()
+        progress_bar = st.progress(0)
+
+        status_text.text("Reading PDF pages...")
         loader = PyPDFLoader(tmp_path)
         docs = loader.load()
 
+        status_text.text("Splitting text into chunks...")
         splitter = RecursiveCharacterTextSplitter(
             chunk_size=1000,
             chunk_overlap=200,
         )
         chunks = splitter.split_documents(docs)
+        total_chunks = len(chunks)
 
-        # Updated embedding model: models/text-embedding-004
         embeddings = GoogleGenerativeAIEmbeddings(
             model="models/text-embedding-004",
             google_api_key=api_key,
         )
-        vector_store = FAISS.from_documents(chunks, embeddings)
+
+        # Process chunks in batches so it doesn't get stuck
+        batch_size = 50
+        vector_store = None
+
+        for i in range(0, total_chunks, batch_size):
+            batch = chunks[i : i + batch_size]
+            if vector_store is None:
+                vector_store = FAISS.from_documents(batch, embeddings)
+            else:
+                vector_store.add_documents(batch)
+
+            done = min(i + batch_size, total_chunks)
+            progress = done / total_chunks
+            progress_bar.progress(progress)
+            status_text.text(f"Processing chunks: {done} / {total_chunks} ({int(progress * 100)}%)")
+            time.sleep(0.5)  # Brief pause to avoid rate limits
+
+        status_text.empty()
+        progress_bar.empty()
         return vector_store
     finally:
         if os.path.exists(tmp_path):
