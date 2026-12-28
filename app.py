@@ -102,9 +102,9 @@ if not uploaded_file:
 vector_store = build_vector_store(uploaded_file.getvalue())
 retriever = vector_store.as_retriever(search_kwargs={"k": 4})
 
-# Gemini LLM
+# Gemini LLM (updated model)
 llm = ChatGoogleGenerativeAI(
-    model="gemini-2.5-flash",
+    model="models/gemini-3.5-flash-lite",
     google_api_key=api_key,
     temperature=0.3,
 )
