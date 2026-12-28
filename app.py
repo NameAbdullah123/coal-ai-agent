@@ -1,74 +1,119 @@
 import os
+import tempfile
 import streamlit as st
-from pypdf import PdfReader
+from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_google_genai import GoogleGenerativeAIEmbeddings, ChatGoogleGenerativeAI
 from langchain_community.vectorstores import FAISS
+from langchain_google_genai import GoogleGenerativeAIEmbeddings, ChatGoogleGenerativeAI
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnablePassthrough
+from langchain_core.output_parsers import StrOutputParser
 
-st.set_page_config(page_title="COAL AI Agent", page_icon="📘")
+# Page setup
+st.set_page_config(page_title="COAL Textbook AI Agent", page_icon="📚")
 st.title("COAL Textbook AI Agent")
 
-# API key from Streamlit Secrets
-if "GOOGLE_API_KEY" in st.secrets:
-    os.environ["GOOGLE_API_KEY"] = st.secrets["GOOGLE_API_KEY"]
+# Check API key in Streamlit Secrets
+api_key = st.secrets.get("GOOGLE_API_KEY")
+if not api_key:
+    st.error("GOOGLE_API_KEY is missing in Streamlit Secrets.")
+    st.stop()
 
-api_key = os.environ.get("GOOGLE_API_KEY", "")
+os.environ["GOOGLE_API_KEY"] = api_key
 
-@st.cache_resource
-def build_vector_store(pdf_path):
-    reader = PdfReader(pdf_path)
-    text = ""
-    for page in reader.pages:
-        page_text = page.extract_text()
-        if page_text:
-            text += page_text + "\n"
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-    chunks = splitter.split_text(text)
-    embeddings = GoogleGenerativeAIEmbeddings(
-    model="models/text-embedding-004",
-    google_api_key=api_key
+
+@st.cache_resource(show_spinner="Processing PDF...")
+def build_vector_store(file_bytes: bytes):
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
+        tmp_file.write(file_bytes)
+        tmp_path = tmp_file.name
+
+    try:
+        loader = PyPDFLoader(tmp_path)
+        docs = loader.load()
+
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=1000,
+            chunk_overlap=200,
+        )
+        chunks = splitter.split_documents(docs)
+
+        # Updated embedding model: models/text-embedding-004
+        embeddings = GoogleGenerativeAIEmbeddings(
+            model="models/text-embedding-004",
+            google_api_key=api_key,
+        )
+        vector_store = FAISS.from_documents(chunks, embeddings)
+        return vector_store
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+# Sidebar PDF upload
+with st.sidebar:
+    st.header("Upload COAL Textbook PDF")
+    uploaded_file = st.file_uploader("Choose a PDF file", type=["pdf"])
+
+if not uploaded_file:
+    st.info("Please upload the COAL textbook PDF from the sidebar.")
+    st.stop()
+
+vector_store = build_vector_store(uploaded_file.getvalue())
+retriever = vector_store.as_retriever(search_kwargs={"k": 4})
+
+# Gemini LLM
+llm = ChatGoogleGenerativeAI(
+    model="gemini-2.5-flash",
+    google_api_key=api_key,
+    temperature=0.3,
 )
 
-    return FAISS.from_texts(chunks, embedding=embeddings)
-
-def answer_question(vector_store, question):
-    docs = vector_store.similarity_search(question, k=4)
-    context = "\n\n".join([d.page_content for d in docs])
-    prompt = f"""You are a strict Computer Organization & Assembly Language (COAL) textbook assistant.
-Answer the user's question ONLY using the provided context from the COAL textbook.
-If the answer is not found in the context, or the question is unrelated to the textbook, reply with strictly: None
+prompt_template = ChatPromptTemplate.from_template(
+    """You are a helpful Computer Organization and Assembly Language (COAL) tutor.
+Answer the student's question clearly using the provided textbook context.
+If the answer is not in the context, say you couldn't find it in the uploaded PDF.
 
 Context:
 {context}
 
 Question: {question}
 Answer:"""
-    llm = ChatGoogleGenerativeAI(model="gemini-1.5-flash", temperature=0)
-    response = llm.invoke(prompt)
-    return response.content.strip()
+)
 
-vector_store = None
-default_pdf = "coal_book.pdf"
 
-if os.path.exists(default_pdf) and api_key:
-    with st.spinner("Loading COAL textbook..."):
-        vector_store = build_vector_store(default_pdf)
-else:
-    uploaded_pdf = st.sidebar.file_uploader("Upload COAL Textbook PDF", type="pdf")
-    if uploaded_pdf and api_key:
-        with open("temp_book.pdf", "wb") as f:
-            f.write(uploaded_pdf.read())
-        with st.spinner("Processing PDF..."):
-            vector_store = build_vector_store("temp_book.pdf")
+def format_docs(docs):
+    return "\n\n".join(doc.page_content for doc in docs)
 
-if not api_key:
-    st.error("GOOGLE_API_KEY is missing in Streamlit Secrets.")
-elif vector_store is None:
-    st.info("Please upload the COAL textbook PDF from the sidebar.")
-else:
-    question = st.text_input("Ask a question from the COAL textbook:")
-    if question:
-        with st.spinner("Searching textbook..."):
-            ans = answer_question(vector_store, question)
-        st.markdown("### Answer:")
-        st.write(ans)
+
+rag_chain = (
+    {"context": retriever | format_docs, "question": RunnablePassthrough()}
+    | prompt_template
+    | llm
+    | StrOutputParser()
+)
+
+# Chat history
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+for message in st.session_state.messages:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+
+# Chat input
+if question := st.chat_input("Ask a question from your COAL textbook..."):
+    st.session_state.messages.append({"role": "user", "content": question})
+    with st.chat_message("user"):
+        st.markdown(question)
+
+    with st.chat_message("assistant"):
+        with st.spinner("Thinking..."):
+            try:
+                answer = rag_chain.invoke(question)
+                st.markdown(answer)
+                st.session_state.messages.append(
+                    {"role": "assistant", "content": answer}
+                )
+            except Exception as e:
+                st.error(f"Error: {e}")
